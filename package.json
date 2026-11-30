@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "serve": "npm run tauri dev",
-    "build:local": "tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'",
+    "build:local": "tauri build --bundles app --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'",
     "licenses": "cd src-tauri && cargo about generate about.hbs -o ../LICENSES/rust-crates.txt && cd .. && node scripts/js-licenses.mjs"
   },
   "dependencies": {

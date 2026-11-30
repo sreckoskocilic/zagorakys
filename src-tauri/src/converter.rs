@@ -1461,7 +1461,8 @@ mod tests {
         ]);
 
         assert_eq!(detect_archive_type(&rar), "rar");
-        assert_eq!(rar_image_names(&rar).unwrap(), ["pages/b.jpg", "pages/a.jpg", "pages/c.png"]);
+        let names: Vec<String> = rar_image_names(&rar).unwrap().iter().map(|n| n.replace('\\', "/")).collect();
+        assert_eq!(names, ["pages/b.jpg", "pages/a.jpg", "pages/c.png"], "unrar reports native separators");
 
         let pages = read_archive_pages(&rar, &AtomicBool::new(false), &no_progress).unwrap();
         let lumas: Vec<u8> = pages.iter().map(|p| center_luma(p)).collect();
