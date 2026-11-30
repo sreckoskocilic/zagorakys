@@ -1,17 +1,19 @@
 # Third-party licenses
 
 Zagorakys bundles and builds on open-source software. The notices below cover
-the bundled command-line binaries and the main libraries. Full per-dependency
-license texts for Rust crates can be regenerated with `cargo about generate`.
+the bundled `mutool` binary, the compiled-in UnRAR library, and the main
+libraries. Full license texts for every Rust crate and JavaScript package in the
+app are in `LICENSES/rust-crates.txt` and `LICENSES/js-packages.txt` (also
+viewable in Settings → Open-source licenses); regenerate them with
+`npm run licenses`.
 
 ---
 
-## Bundled binaries
+## Bundled components
 
 ### MuPDF / mutool — AGPL-3.0-or-later
 
-Zagorakys ships `mutool` (from MuPDF) on Windows and invokes it to render and
-decrypt PDFs. MuPDF is © Artifex Software, Inc. and is licensed under the GNU
+Zagorakys ships `mutool` (from MuPDF) on Windows and invokes it to render PDFs. MuPDF is © Artifex Software, Inc. and is licensed under the GNU
 Affero General Public License, version 3 or later.
 
 The full AGPL-3.0 text is included with this application (see `LICENSES/AGPL-3.0.txt`)
@@ -70,5 +72,5 @@ Full license: https://www.rarlab.com/license.htm
 | @fontsource/roboto-mono (Roboto Mono font) | OFL-1.1 |
 
 MIT and Apache-2.0 require that their copyright notices and license text be
-preserved; the full texts are distributed with each package and reproduced in
-the generated `cargo about` output.
+preserved; the full texts are in `LICENSES/rust-crates.txt` and
+`LICENSES/js-packages.txt`.

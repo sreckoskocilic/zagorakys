@@ -5,8 +5,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import licensesText from "../THIRD-PARTY-LICENSES.md?raw";
-import agplText from "../LICENSES/AGPL-3.0.txt?raw";
 
 interface ConvertResult {
   output_path: string;
@@ -38,6 +36,14 @@ interface BookPage {
   page_count: number;
 }
 
+const LICENSE_VIEWS = {
+  notices: { label: "Notices", load: () => import("../THIRD-PARTY-LICENSES.md?raw") },
+  agpl: { label: "AGPL-3.0 (MuPDF)", load: () => import("../LICENSES/AGPL-3.0.txt?raw") },
+  rust: { label: "Rust crates", load: () => import("../LICENSES/rust-crates.txt?raw") },
+  js: { label: "JavaScript packages", load: () => import("../LICENSES/js-packages.txt?raw") },
+};
+type LicenseView = keyof typeof LICENSE_VIEWS;
+
 const QUALITY_PRESETS = [
   { value: 10, label: "Low (10)" },
   { value: 20, label: "Standard (20)" },
@@ -67,7 +73,8 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showLicenses, setShowLicenses] = useState(false);
-  const [showAgpl, setShowAgpl] = useState(false);
+  const [licenseView, setLicenseView] = useState<LicenseView>("notices");
+  const [licenseText, setLicenseText] = useState("");
   const [device, setDevice] = useState(() => {
     const saved = localStorage.getItem("zagorakys-device") ?? "";
     return ["kobo-clara-hd", "optimize", "pdf-optimize"].includes(saved) ? saved : "kobo-clara-hd";
@@ -116,6 +123,13 @@ function App() {
     }
     localStorage.setItem("zagorakys-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!showLicenses) return;
+    let current = true;
+    LICENSE_VIEWS[licenseView].load().then((m) => { if (current) setLicenseText(m.default); });
+    return () => { current = false; };
+  }, [showLicenses, licenseView]);
 
   useEffect(() => { localStorage.setItem("zagorakys-device", device); }, [device]);
   useEffect(() => { localStorage.setItem("zagorakys-quality", String(quality)); }, [quality]);
@@ -491,8 +505,6 @@ function App() {
           value={device}
           onChange={(e) => {
             setDevice(e.target.value);
-            // Switching target invalidates the last result and its preview;
-            // keep comicPath so the same input can be re-converted.
             setConvertResult(null);
             setError("");
             setBookInfo(null);
@@ -968,10 +980,16 @@ function App() {
                 </button>
               </div>
               <div className="settings-body">
-                <pre className="license-text">{showAgpl ? agplText : licensesText}</pre>
-                <button className="setting-btn" onClick={() => setShowAgpl(!showAgpl)}>
-                  {showAgpl ? "Back to notices" : "Show full AGPL-3.0 text"}
-                </button>
+                <select
+                  className="setting-select"
+                  value={licenseView}
+                  onChange={(e) => setLicenseView(e.target.value as LicenseView)}
+                >
+                  {Object.entries(LICENSE_VIEWS).map(([key, view]) => (
+                    <option key={key} value={key}>{view.label}</option>
+                  ))}
+                </select>
+                <pre className="license-text">{licenseText}</pre>
               </div>
             </div>
           )}

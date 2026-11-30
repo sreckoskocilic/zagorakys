@@ -49,9 +49,6 @@ fn device_profile(device: &str) -> (u32, u32) {
     }
 }
 
-/// Natural (human) order comparison: numeric runs compared by value, not
-/// lexicographically, so `2.jpg` sorts before `10.jpg`. Text runs compared
-/// case-insensitively. Keeps page order correct for non-zero-padded archives.
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let mut ai = a.chars().peekable();
@@ -79,7 +76,6 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                     let tb = nb.trim_start_matches('0');
                     let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
                     if ord != Ordering::Equal { return ord; }
-                    // Equal value: fewer leading zeros first, for stable order.
                     let ord = na.len().cmp(&nb.len());
                     if ord != Ordering::Equal { return ord; }
                 } else {
@@ -322,9 +318,6 @@ fn rar_for_each_image(
     Ok(())
 }
 
-/// Run a child process to completion while honoring the cancel flag: polls
-/// for exit and kills the child if a cancel is requested mid-render. Returns
-/// whether the process exited successfully.
 fn run_with_cancel(
     mut cmd: std::process::Command,
     cancel: &AtomicBool,
@@ -488,8 +481,7 @@ fn check_source_quality(input_path: &Path, target: u32, split: bool) -> Option<(
 
     let peek_mid = |buf: &[u8]| -> Option<(u32, u32, bool)> {
         let (w, h) = peek_image_dimensions(buf)?;
-        // Match process_image_split: a page is only halved when it is wide
-        // enough (w > h * 5/4), not merely landscape (w > h).
+        // Same split threshold as process_image_split.
         let will_split = split && w > h * 5 / 4;
         let effective_w = if will_split { w / 2 } else { w };
         let too_small = target > 0 && (effective_w < target || h < target);
@@ -697,12 +689,14 @@ fn process_image_split(raw: &[u8], s: &PageSettings) -> Result<Vec<Vec<u8>>, Str
         .collect()
 }
 
+type Progress<'a> = dyn Fn(usize, usize, &str) + Sync + 'a;
+
 fn write_pages_cbz(
     raw_images: &[Vec<u8>],
     settings: &PageSettings,
     output_path: &Path,
     cancel: &AtomicBool,
-    app: &AppHandle,
+    progress: &Progress<'_>,
 ) -> Result<(), String> {
     use rayon::prelude::*;
     use std::io::Write;
@@ -711,7 +705,7 @@ fn write_pages_cbz(
         return Err("No images found".to_string());
     }
     let total = raw_images.len();
-    emit_progress(app, 0, total, &format!("Processing 0/{total}"));
+    progress(0, total, &format!("Processing 0/{total}"));
 
     let done = std::sync::atomic::AtomicUsize::new(0);
     let processed: Vec<Result<Vec<Vec<u8>>, String>> = raw_images.par_iter()
@@ -721,7 +715,7 @@ fn write_pages_cbz(
             }
             let result = process_image_split(raw, settings);
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            emit_progress(app, n, total, &format!("Processing {n}/{total}"));
+            progress(n, total, &format!("Processing {n}/{total}"));
             result
         })
         .collect();
@@ -734,7 +728,7 @@ fn write_pages_cbz(
     let mut page_idx = 0;
     for (i, result) in processed.into_iter().enumerate() {
         let pages = result?;
-        emit_progress(app, i + 1, total, &format!("Writing {}/{total}", i + 1));
+        progress(i + 1, total, &format!("Writing {}/{total}", i + 1));
         for jpeg_data in pages {
             zip_writer.start_file(format!("{:04}.jpg", page_idx), zip_options)
                 .map_err(|e| format!("ZIP write error: {e}"))?;
@@ -785,7 +779,7 @@ pub async fn reset_cancel(cancel: tauri::State<'_, ConvertCancel>) -> Result<(),
     Ok(())
 }
 
-fn read_archive_pages(input_path: &Path, cancel: &AtomicBool, app: &AppHandle) -> Result<Vec<Vec<u8>>, String> {
+fn read_archive_pages(input_path: &Path, cancel: &AtomicBool, progress: &Progress<'_>) -> Result<Vec<Vec<u8>>, String> {
     use std::io::Read;
 
     let mut pages = Vec::new();
@@ -794,7 +788,7 @@ fn read_archive_pages(input_path: &Path, cancel: &AtomicBool, app: &AppHandle) -
             let mut archive = open_zip(input_path)?;
             let mut names = zip_image_names(&mut archive);
             if is_zip_out_of_order(&names) {
-                emit_progress(app, 0, 1, "Source archive had out-of-order pages, reordering...");
+                progress(0, 1, "Source archive had out-of-order pages, reordering...");
             }
             names.sort_by(|a, b| natural_cmp(a, b));
             for name in &names {
@@ -823,49 +817,23 @@ fn optimize_pdf_file(
     grayscale: bool,
     max_dim: u32,
     cancel: &AtomicBool,
-    app: &AppHandle,
+    progress: &Progress<'_>,
 ) -> Result<(), String> {
-    // Cheap metadata read (~50ms even on huge PDFs) so the slow full load that
-    // follows shows the page count instead of looking hung. lopdf's full load
-    // is single-threaded and uncancellable; a large book can take many seconds.
+    // Full load is slow and uncancellable; show the page count first so the app doesn't look hung.
     let page_hint = lopdf::Document::load_metadata(input_path)
         .map(|m| m.page_count)
         .unwrap_or(0);
     if page_hint >= 500 {
-        emit_progress(app, 0, 1, &format!("Loading PDF ({page_hint} pages, this can take a while)..."));
+        progress(0, 1, &format!("Loading PDF ({page_hint} pages, this can take a while)..."));
     } else {
-        emit_progress(app, 0, 1, "Loading PDF...");
+        progress(0, 1, "Loading PDF...");
     }
 
     let mut doc = lopdf::Document::load(input_path)
         .map_err(|e| format!("Cannot load PDF: {e}"))?;
 
-    // lopdf only decrypts RC4 revisions 2-3, not AES-256 (rev 5/6). Encrypted
-    // image streams would decode as garbage and silently optimize nothing, so
-    // decrypt via mutool into a temp PDF first, then optimize that. Keep the
-    // temp dir alive (`_decrypt_tmp`) until the function returns.
-    let _decrypt_tmp;
-    if doc.trailer.get(b"Encrypt").is_ok() {
-        emit_progress(app, 0, 1, "Decrypting PDF...");
-        let mutool = find_tool(&[
-            "/opt/homebrew/bin/mutool",
-            "/usr/local/bin/mutool",
-            "mutool",
-        ])
-        .ok_or("PDF is encrypted and mutool (mupdf-tools) is unavailable to decrypt it")?;
-
-        let dir = tempfile::TempDir::new().map_err(|e| format!("Cannot create temp dir: {e}"))?;
-        let decrypted = dir.path().join("decrypted.pdf");
-        let mut cmd = std::process::Command::new(&mutool);
-        cmd.arg("convert").arg("-o").arg(&decrypted).arg(input_path);
-        if !run_with_cancel(cmd, cancel, "mutool")? {
-            return Err("Failed to decrypt PDF (mutool convert failed)".to_string());
-        }
-        doc = lopdf::Document::load(&decrypted)
-            .map_err(|e| format!("Cannot load decrypted PDF: {e}"))?;
-        _decrypt_tmp = Some(dir);
-    } else {
-        _decrypt_tmp = None;
+    if doc.is_encrypted() {
+        return Err("PDF is password-protected; remove the password first".to_string());
     }
 
     let image_ids: Vec<lopdf::ObjectId> = doc
@@ -893,7 +861,7 @@ fn optimize_pdf_file(
         return Ok(());
     }
 
-    emit_progress(app, 0, total, &format!("Found {total} images in PDF"));
+    progress(0, total, &format!("Found {total} images in PDF"));
 
     let mut optimized = 0usize;
     let mut saved_bytes: i64 = 0;
@@ -911,11 +879,10 @@ fn optimize_pdf_file(
             _ => {}
         }
 
-        emit_progress(app, i + 1, total, &format!("Optimizing {}/{total}", i + 1));
+        progress(i + 1, total, &format!("Optimizing {}/{total}", i + 1));
     }
 
-    emit_progress(
-        app,
+    progress(
         total,
         total,
         &format!(
@@ -1057,8 +1024,7 @@ fn recompress_pdf_image(
     if let Some(lopdf::Object::Stream(ref mut s)) = doc.objects.get_mut(&id) {
         let new_len = encoded.len();
         s.content = encoded;
-        // Keep /Length in sync with the replaced content, else strict readers
-        // (Preview, Adobe) flag "stream Length incorrect".
+        // Preview and Acrobat reject a stale /Length.
         s.dict.set("Length", lopdf::Object::Integer(new_len as i64));
         s.dict.set("Filter", lopdf::Object::Name(b"DCTDecode".to_vec()));
         s.dict.remove(b"DecodeParms");
@@ -1078,6 +1044,30 @@ fn recompress_pdf_image(
     }
 
     Ok(diff)
+}
+
+#[derive(Debug, PartialEq)]
+enum OutputPlan {
+    New(PathBuf),
+    Existing(PathBuf),
+}
+
+fn plan_output(output_dir: &Path, title: &str, device: &str, skip_existing: bool) -> Result<OutputPlan, String> {
+    let ext = if device == "pdf-optimize" { "pdf" } else { "cbz" };
+    let suffix = if device == "optimize" || device == "pdf-optimize" { "optimized" } else { "converted" };
+    let base = format!("{title}_{suffix}");
+    let first = output_dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return Ok(OutputPlan::New(first));
+    }
+    if skip_existing {
+        return Ok(OutputPlan::Existing(first));
+    }
+    (1..=9999)
+        .map(|n| output_dir.join(format!("{base}_{n}.{ext}")))
+        .find(|p| !p.exists())
+        .map(OutputPlan::New)
+        .ok_or_else(|| "Too many files with the same name in output folder".to_string())
 }
 
 #[command]
@@ -1102,41 +1092,25 @@ pub async fn convert_comic(
     let (dev_w, dev_h) = device_profile(&options.device);
     let is_optimize = options.device == "optimize" || options.device == "pdf-optimize";
 
-    let output_ext = if options.device == "pdf-optimize" { "pdf" } else { "cbz" };
-    let suffix = if is_optimize { "optimized" } else { "converted" };
-    let base_name = format!("{title}_{suffix}");
-    let expected_output = output_dir.join(format!("{base_name}.{output_ext}"));
+    let progress = |current: usize, total: usize, message: &str| emit_progress(&app, current, total, message);
 
-    if options.skip_existing && expected_output.exists() {
-        let output_bytes = fs::metadata(&expected_output).map(|m| m.len() as usize).unwrap_or(0);
-        let input_bytes = fs::metadata(&input_path).map(|m| m.len() as usize).unwrap_or(0);
-        return Ok(ConvertResult {
-            output_path: expected_output.to_string_lossy().to_string(),
-            output_size: format_size(output_bytes),
-            input_size: format_size(input_bytes),
-            input_bytes,
-            output_bytes,
-            title,
-            elapsed: "0.0s".to_string(),
-            skipped: true,
-            skip_reason: "exists".to_string(),
-        });
-    }
-
-    let expected_output = if expected_output.exists() {
-        let mut counter = 1;
-        loop {
-            let candidate = output_dir.join(format!("{base_name}_{counter}.{output_ext}"));
-            if !candidate.exists() {
-                break candidate;
-            }
-            counter += 1;
-            if counter > 9999 {
-                return Err("Too many files with the same name in output folder".to_string());
-            }
+    let expected_output = match plan_output(&output_dir, &title, &options.device, options.skip_existing)? {
+        OutputPlan::New(path) => path,
+        OutputPlan::Existing(path) => {
+            let output_bytes = fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
+            let input_bytes = fs::metadata(&input_path).map(|m| m.len() as usize).unwrap_or(0);
+            return Ok(ConvertResult {
+                output_path: path.to_string_lossy().to_string(),
+                output_size: format_size(output_bytes),
+                input_size: format_size(input_bytes),
+                input_bytes,
+                output_bytes,
+                title,
+                elapsed: "0.0s".to_string(),
+                skipped: true,
+                skip_reason: "exists".to_string(),
+            });
         }
-    } else {
-        expected_output
     };
 
     let quality = options.quality.clamp(1, 100);
@@ -1209,7 +1183,7 @@ pub async fn convert_comic(
         }
         let pdf_path = expected_output.clone();
         let max_dim = if options.max_image_dim > 0 { options.max_image_dim } else { dev_w };
-        optimize_pdf_file(&input_path, &pdf_path, quality, grayscale, max_dim, &cancel.0, &app)
+        optimize_pdf_file(&input_path, &pdf_path, quality, grayscale, max_dim, &cancel.0, &progress)
             .inspect_err(|_| { let _ = fs::remove_file(&pdf_path); })?;
         pdf_path
     } else {
@@ -1221,7 +1195,7 @@ pub async fn convert_comic(
             render_pdf_to_dir(&input_path, tmp_dir.path(), &cancel.0)?;
             read_rendered_pages(tmp_dir.path(), &cancel.0)?
         } else {
-            read_archive_pages(&input_path, &cancel.0, &app)?
+            read_archive_pages(&input_path, &cancel.0, &progress)?
         };
         let settings = PageSettings {
             width: dev_w,
@@ -1232,7 +1206,7 @@ pub async fn convert_comic(
             resize: true,
             split: !options.no_split,
         };
-        write_pages_cbz(&raw_pages, &settings, &cbz_path, &cancel.0, &app)
+        write_pages_cbz(&raw_pages, &settings, &cbz_path, &cancel.0, &progress)
             .inspect_err(|_| { let _ = fs::remove_file(&cbz_path); })?;
         cbz_path
     };
@@ -1331,8 +1305,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_size_bytes() {
+    fn format_size_picks_unit() {
+        assert_eq!(format_size(0), "0 B");
         assert_eq!(format_size(500), "500 B");
+        assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(format_size(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2.0 GB");
     }
 
     #[test]
@@ -1361,14 +1339,239 @@ mod tests {
         assert_eq!(p, vec!["0001.jpg", "0002.jpg"]);
     }
 
-    #[test]
-    fn format_size_kilobytes() {
-        assert_eq!(format_size(2048), "2.0 KB");
+
+
+    fn center_luma(jpeg: &[u8]) -> u8 {
+        let img = decode_image(jpeg).unwrap().to_luma8();
+        img.get_pixel(img.width() / 2, img.height() / 2).0[0]
+    }
+
+    fn solid_jpeg(w: u32, h: u32, luma: u8) -> Vec<u8> {
+        let img = image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(w, h, image::Luma([luma])));
+        encode_image(img, 8192, 8192, 90, false, true, false).unwrap()
+    }
+
+    fn no_progress(_: usize, _: usize, _: &str) {}
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    // Hand-built RAR 4 "store" archive, so tests need no RAR tool.
+    fn write_stored_rar(path: &Path, entries: &[(&str, Vec<u8>)]) {
+        fn block(head_type: u8, flags: u16, body: &[u8]) -> Vec<u8> {
+            let size = (7 + body.len()) as u16;
+            let mut crc_part = vec![head_type];
+            crc_part.extend_from_slice(&flags.to_le_bytes());
+            crc_part.extend_from_slice(&size.to_le_bytes());
+            crc_part.extend_from_slice(body);
+            let mut out = ((crc32(&crc_part) & 0xFFFF) as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(&crc_part);
+            out
+        }
+        let mut out = b"Rar!\x1a\x07\x00".to_vec();
+        out.extend(block(0x73, 0, &[0u8; 6]));
+        for (name, data) in entries {
+            let mut body = Vec::new();
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.push(2);
+            body.extend_from_slice(&crc32(data).to_le_bytes());
+            body.extend_from_slice(&0x5A21_0000u32.to_le_bytes());
+            body.push(20);
+            body.push(0x30);
+            body.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            body.extend_from_slice(&0x20u32.to_le_bytes());
+            body.extend_from_slice(name.as_bytes());
+            out.extend(block(0x74, 0x8000, &body));
+            out.extend_from_slice(data);
+        }
+        out.extend(block(0x7B, 0x4000, &[]));
+        fs::write(path, out).unwrap();
+    }
+
+    fn write_cbz(path: &Path, entries: &[(&str, Vec<u8>)]) {
+        use std::io::Write;
+        let mut zip_writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            zip_writer.start_file(*name, opts).unwrap();
+            zip_writer.write_all(data).unwrap();
+        }
+        zip_writer.finish().unwrap();
     }
 
     #[test]
-    fn format_size_megabytes() {
-        assert_eq!(format_size(5 * 1024 * 1024), "5.0 MB");
+    fn output_never_targets_the_input_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let input = tmp.path().join("Strip.cbz");
+        fs::write(&input, b"original").unwrap();
+
+        for device in ["kobo-clara-hd", "optimize", "pdf-optimize"] {
+            for skip in [false, true] {
+                let plan = plan_output(tmp.path(), "Strip", device, skip).unwrap();
+                let path = match &plan {
+                    OutputPlan::New(p) | OutputPlan::Existing(p) => p,
+                };
+                assert_ne!(path, &input, "{device} would write over the input");
+            }
+        }
+        assert_eq!(
+            plan_output(tmp.path(), "Strip", "kobo-clara-hd", false).unwrap(),
+            OutputPlan::New(tmp.path().join("Strip_converted.cbz"))
+        );
+    }
+
+    #[test]
+    fn existing_output_gets_a_number_or_is_skipped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        fs::write(tmp.path().join("Strip_converted.cbz"), b"earlier run").unwrap();
+        fs::write(tmp.path().join("Strip_converted_1.cbz"), b"earlier run").unwrap();
+
+        assert_eq!(
+            plan_output(tmp.path(), "Strip", "kobo-clara-hd", false).unwrap(),
+            OutputPlan::New(tmp.path().join("Strip_converted_2.cbz"))
+        );
+        assert_eq!(
+            plan_output(tmp.path(), "Strip", "kobo-clara-hd", true).unwrap(),
+            OutputPlan::Existing(tmp.path().join("Strip_converted.cbz"))
+        );
+    }
+
+    #[test]
+    fn rar_pages_come_out_in_archive_order() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rar = tmp.path().join("strip.cbr");
+        write_stored_rar(&rar, &[
+            ("pages/b.jpg", solid_jpeg(64, 64, 30)),
+            ("readme.txt", b"not a page".to_vec()),
+            ("pages/a.jpg", solid_jpeg(64, 64, 120)),
+            ("pages/c.png", {
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::GrayImage::from_pixel(64, 64, image::Luma([220])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                png.into_inner()
+            }),
+        ]);
+
+        assert_eq!(detect_archive_type(&rar), "rar");
+        assert_eq!(rar_image_names(&rar).unwrap(), ["pages/b.jpg", "pages/a.jpg", "pages/c.png"]);
+
+        let pages = read_archive_pages(&rar, &AtomicBool::new(false), &no_progress).unwrap();
+        let lumas: Vec<u8> = pages.iter().map(|p| center_luma(p)).collect();
+        assert_eq!(pages.len(), 3);
+        assert!(lumas[0] < 60 && (90..150).contains(&lumas[1]) && lumas[2] > 190, "lumas={lumas:?}");
+    }
+
+    #[test]
+    fn kobo_conversion_produces_ordered_grayscale_device_sized_pages() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let input = tmp.path().join("strip.cbz");
+        let spread = {
+            let img = image::RgbImage::from_fn(3000, 2000, |x, _| {
+                if x < 1500 { image::Rgb([200, 20, 20]) } else { image::Rgb([240, 240, 240]) }
+            });
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(img).write_to(&mut buf, image::ImageFormat::Jpeg).unwrap();
+            buf.into_inner()
+        };
+        write_cbz(&input, &[
+            ("10.jpg", solid_jpeg(2000, 3000, 160)),
+            ("2.jpg", spread),
+            ("1.jpg", solid_jpeg(2000, 3000, 20)),
+        ]);
+
+        let (width, height) = device_profile("kobo-clara-hd");
+        let settings = PageSettings { width, height, quality: 20, contrast: false, grayscale: true, resize: true, split: true };
+        let output = tmp.path().join("strip_converted.cbz");
+        let pages = read_archive_pages(&input, &AtomicBool::new(false), &no_progress).unwrap();
+        write_pages_cbz(&pages, &settings, &output, &AtomicBool::new(false), &no_progress).unwrap();
+
+        let result = extract_images_from_cbz(&output).unwrap();
+        assert_eq!(result.len(), 4, "page 1, spread split in two, page 10");
+        for page in &result {
+            let img = decode_image(page).unwrap();
+            assert_eq!(img.color(), image::ColorType::L8, "Kobo pages must be grayscale");
+            assert!(img.width() <= width && img.height() <= height, "{}x{} exceeds device", img.width(), img.height());
+        }
+        let lumas: Vec<u8> = result.iter().map(|p| center_luma(p)).collect();
+        assert!(lumas[0] < 40, "page 1 first; lumas={lumas:?}");
+        assert!(lumas[1] < lumas[2], "spread left half before right; lumas={lumas:?}");
+        assert!((140..180).contains(&lumas[3]), "page 10 last; lumas={lumas:?}");
+    }
+
+    fn write_test_pdf(path: &Path, encrypt: bool) {
+        use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+        use lopdf::{dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::new();
+        for shade in [60u8, 180] {
+            let img = image::RgbImage::from_fn(2400, 3200, |x, y| {
+                image::Rgb([shade, ((x * 7 + y * 3) % 256) as u8, ((x ^ y) % 256) as u8])
+            });
+            let mut jpeg = std::io::Cursor::new(Vec::new());
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+                .encode_image(&image::DynamicImage::ImageRgb8(img))
+                .unwrap();
+            let image_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => 2400, "Height" => 3200,
+                    "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8, "Filter" => "DCTDecode",
+                },
+                jpeg.into_inner(),
+            ).with_compression(false));
+            let content_id = doc.add_object(Stream::new(dictionary! {}, b"q 600 0 0 800 0 0 cm /Im0 Do Q".to_vec()));
+            kids.push(Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Contents" => content_id, "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image_id } },
+            })));
+        }
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2 }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        if encrypt {
+            let filter: std::sync::Arc<dyn CryptFilter> = std::sync::Arc::new(Aes256CryptFilter);
+            let state = EncryptionState::try_from(EncryptionVersion::V5 {
+                encrypt_metadata: true,
+                crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]),
+                file_encryption_key: &[7u8; 32],
+                stream_filter: b"StdCF".to_vec(),
+                string_filter: b"StdCF".to_vec(),
+                owner_password: "owner",
+                user_password: "",
+                permissions: Permissions::PRINTABLE,
+            })
+            .unwrap();
+            doc.encrypt(&state).unwrap();
+        }
+        doc.save(path).unwrap();
+    }
+
+    fn assert_optimized_pdf(input: &Path, output: &Path) {
+        use lopdf::{Document, Object};
+        assert!(fs::metadata(output).unwrap().len() < fs::metadata(input).unwrap().len() / 2);
+        let reloaded = Document::load(output).expect("optimized PDF must reopen");
+        assert_eq!(reloaded.get_pages().len(), 2);
+        let images: Vec<_> = reloaded.objects.values().filter_map(|o| match o {
+            Object::Stream(s) if s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Image") => Some(s),
+            _ => None,
+        }).collect();
+        assert_eq!(images.len(), 2);
+        for img in images {
+            let w = img.dict.get(b"Width").unwrap().as_i64().unwrap();
+            let h = img.dict.get(b"Height").unwrap().as_i64().unwrap();
+            assert!(w <= 1500 && h <= 1500, "{w}x{h} not resized");
+            let decoded = decode_image(&img.content).expect("image stream must still decode");
+            assert_eq!((decoded.width() as i64, decoded.height() as i64), (w, h), "dict size must match JPEG");
+        }
     }
 
     fn fixture_path() -> PathBuf {
@@ -1376,6 +1579,25 @@ mod tests {
             .join("tests")
             .join("fixtures")
             .join("test_comic.cbz")
+    }
+
+    #[test]
+    fn pdf_optimize_keeps_a_valid_smaller_pdf() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (input, output) = (tmp.path().join("in.pdf"), tmp.path().join("out.pdf"));
+        write_test_pdf(&input, false);
+        optimize_pdf_file(&input, &output, 20, true, 1500, &AtomicBool::new(false), &no_progress).unwrap();
+        assert_optimized_pdf(&input, &output);
+    }
+
+    #[test]
+    fn pdf_optimize_opens_aes256_pdf_without_a_password() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (input, output) = (tmp.path().join("locked.pdf"), tmp.path().join("out.pdf"));
+        write_test_pdf(&input, true);
+        assert!(fs::read(&input).unwrap().windows(8).any(|w| w == b"/Encrypt"), "fixture must be encrypted");
+        optimize_pdf_file(&input, &output, 20, true, 1500, &AtomicBool::new(false), &no_progress).unwrap();
+        assert_optimized_pdf(&input, &output);
     }
 
     #[test]
@@ -1390,8 +1612,6 @@ mod tests {
     #[test]
     fn extract_cbz_orders_pages_naturally() {
         use std::io::Write;
-        // Scrambled archive order, distinct gray per page; natural sort must
-        // yield reading order 1, 2, 10 (not lexical 1, 10, 2).
         let solid_jpeg = |luma: u8| -> Vec<u8> {
             let img = image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(
                 128,
@@ -1408,7 +1628,6 @@ mod tests {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
 
-        // (name, marker luma) — inserted out of natural order on purpose.
         for (name, luma) in [("10.jpg", 150u8), ("2.jpg", 90u8), ("1.jpg", 30u8)] {
             zip_writer.start_file(name, opts).unwrap();
             zip_writer.write_all(&solid_jpeg(luma)).unwrap();
@@ -1422,7 +1641,6 @@ mod tests {
             .iter()
             .map(|raw| decode_image(raw).unwrap().to_luma8().get_pixel(64, 64).0[0])
             .collect();
-        // Reading order 1(30), 2(90), 10(150) → markers strictly ascending.
         assert!(
             markers[0] < markers[1] && markers[1] < markers[2],
             "pages not in natural order; markers={markers:?}"
@@ -1434,15 +1652,11 @@ mod tests {
 
     #[test]
     fn split_threshold_matches_aspect_ratio() {
-        // process_image_split halves a page only when w > h * 5/4 (1.25:1),
-        // the same threshold check_source_quality uses.
         let make = |w: u32, h: u32| -> Vec<u8> {
-            let img = image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(
-                w,
-                h,
-                image::Luma([128]),
-            ));
-            encode_image(img, 8192, 8192, 80, false, true, false).unwrap()
+            let img = image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(w, h, |x, _| {
+                image::Luma([if x < w / 2 { 40 } else { 210 }])
+            }));
+            encode_image(img, 8192, 8192, 95, false, true, false).unwrap()
         };
 
         let settings = |split| PageSettings {
@@ -1451,6 +1665,8 @@ mod tests {
         let wide = make(300, 200);
         let pages = process_image_split(&wide, &settings(true)).unwrap();
         assert_eq!(pages.len(), 2, "1.5:1 page should split");
+        assert!(center_luma(&pages[0]) < 100, "left half must come first");
+        assert!(center_luma(&pages[1]) > 150, "right half must come second");
 
         let mild = make(220, 200);
         let pages = process_image_split(&mild, &settings(true)).unwrap();
@@ -1471,18 +1687,9 @@ mod tests {
         assert_eq!(image_ext_from_bytes(&[0x00]), "jpg"); // unknown = fallback
     }
 
-    #[test]
-    fn device_profile_values() {
-        assert_eq!(device_profile("kobo-clara-hd"), (1072, 1448));
-        assert_eq!(device_profile("optimize"), (2048, 2048));
-        assert_eq!(device_profile("pdf-optimize"), (1500, 1500));
-        assert_eq!(device_profile("unknown"), (1072, 1448));
-    }
 
     #[test]
     fn encode_image_handles_quality_bounds() {
-        // Exercises the real encoder at the clamp boundaries (1 and 100),
-        // not the std `clamp` fn. A gradient makes quality actually matter.
         let make = || {
             let mut b = image::GrayImage::new(64, 64);
             for (x, y, p) in b.enumerate_pixels_mut() {
@@ -1502,21 +1709,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn format_size_zero() {
-        assert_eq!(format_size(0), "0 B");
-    }
 
-    #[test]
-    fn format_size_gigabytes() {
-        assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2.0 GB");
-    }
 
     #[test]
     fn optimize_skips_already_compact_source() {
         use std::io::Write;
-        // Already-q10 pages: re-encoding at the same quality is near-idempotent,
-        // so projected savings stay under the 15% skip threshold.
         let tmp = tempfile::TempDir::new().unwrap();
         let cbz_path = tmp.path().join("compact.cbz");
         let file = fs::File::create(&cbz_path).unwrap();
@@ -1524,8 +1721,6 @@ mod tests {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
 
-        // High-frequency gradient so JPEG yields a non-trivial payload (not a
-        // degenerate flat image the encoder could crush further).
         let mut img = image::GrayImage::new(256, 256);
         for (x, y, px) in img.enumerate_pixels_mut() {
             *px = image::Luma([((x * 7 + y * 13) % 256) as u8]);

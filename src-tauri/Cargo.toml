@@ -1,9 +1,10 @@
 [package]
 name = "zagorakys"
-version = "1.6.0"
+version = "1.7.0"
 description = "Comic archive converter and optimizer for Kindle and Kobo"
 authors = ["skocho"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "zagorakys_lib"
