@@ -26,14 +26,13 @@ interface ConvertProgress {
   message: string;
 }
 
-interface MobiInfo {
+interface BookInfo {
   page_count: number;
   file_size: string;
   title: string;
-  author: string;
 }
 
-interface MobiPage {
+interface BookPage {
   image: string;
   page: number;
   page_count: number;
@@ -69,8 +68,10 @@ function App() {
   const [showHelp, setShowHelp] = useState(false);
   const [showLicenses, setShowLicenses] = useState(false);
   const [showAgpl, setShowAgpl] = useState(false);
-  const [noSplit, setNoSplit] = useState(() => localStorage.getItem("zagorakys-nosplit") === "true");
-  const [device, setDevice] = useState(() => localStorage.getItem("zagorakys-device") || "kindle4");
+  const [device, setDevice] = useState(() => {
+    const saved = localStorage.getItem("zagorakys-device") ?? "";
+    return ["kobo-clara-hd", "optimize", "pdf-optimize"].includes(saved) ? saved : "kobo-clara-hd";
+  });
   const [batchFiles, setBatchFiles] = useState<string[]>([]);
   const [batchIndex, setBatchIndex] = useState(0);
   const [batchResults, setBatchResults] = useState<ConvertResult[]>([]);
@@ -93,8 +94,8 @@ function App() {
   const batchGeneration = useRef(0);
   const pageRequestId = useRef(0);
 
-  const [mobiPath, setMobiPath] = useState("");
-  const [mobiInfo, setMobiInfo] = useState<MobiInfo | null>(null);
+  const [bookPath, setBookPath] = useState("");
+  const [bookInfo, setBookInfo] = useState<BookInfo | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [pageImage, setPageImage] = useState("");
   const [loadingPage, setLoadingPage] = useState(false);
@@ -119,7 +120,6 @@ function App() {
   useEffect(() => { localStorage.setItem("zagorakys-device", device); }, [device]);
   useEffect(() => { localStorage.setItem("zagorakys-quality", String(quality)); }, [quality]);
   useEffect(() => { localStorage.setItem("zagorakys-contrast", String(contrast)); }, [contrast]);
-  useEffect(() => { localStorage.setItem("zagorakys-nosplit", String(noSplit)); }, [noSplit]);
   useEffect(() => { localStorage.setItem("zagorakys-skip", String(skipExisting)); }, [skipExisting]);
   useEffect(() => { localStorage.setItem("zagorakys-preserve-color", String(preserveColor)); }, [preserveColor]);
   useEffect(() => { localStorage.setItem("zagorakys-min-resolution", String(minResolution)); }, [minResolution]);
@@ -148,7 +148,7 @@ function App() {
       const reqId = ++pageRequestId.current;
       setLoadingPage(true);
       try {
-        const result = await invoke<MobiPage>("get_mobi_page", { path, page });
+        const result = await invoke<BookPage>("get_book_page", { path, page });
         if (reqId !== pageRequestId.current) return;
         setPageImage(result.image);
         setCurrentPage(result.page);
@@ -162,30 +162,26 @@ function App() {
     [],
   );
 
-  const loadMobi = useCallback(async (path: string) => {
+  const loadBook = useCallback(async (path: string) => {
     setError("");
-    setMobiPath(path);
+    setBookPath(path);
     setPageImage("");
     setZoom(1);
     try {
-      const info = await invoke<MobiInfo>("get_mobi_info", { path });
-      setMobiInfo(info);
+      const info = await invoke<BookInfo>("get_book_info", { path });
+      setBookInfo(info);
       setCurrentPage(0);
       loadPage(path, 0);
     } catch (e) {
       setError(String(e));
-      setMobiInfo(null);
+      setBookInfo(null);
     }
   }, [loadPage]);
 
   useEffect(() => {
-    // Accepted input extensions depend on the mode: PDF Optimize takes PDFs
-    // only; every other mode takes the comic archive formats. ".mobi" is always
-    // droppable since it opens in the previewer rather than converting.
     const convertExts = device === "pdf-optimize"
       ? ["pdf"]
       : ["cbr", "cbz", "rar", "zip", "pdf"];
-    const exts = [...convertExts, "mobi"];
     const getExt = (p: string) => {
       const dot = p.lastIndexOf(".");
       const sep = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
@@ -218,14 +214,9 @@ function App() {
       }
       const file = paths[0];
       const ext = getExt(file);
-      if (ext === "mobi") {
-        loadMobi(file);
-      } else if (exts.includes(ext)) {
+      if (convertExts.includes(ext)) {
         if (paths.length > 1) {
-          const comics = paths.filter((p) => {
-            const e = getExt(p);
-            return exts.includes(e) && e !== "mobi";
-          });
+          const comics = paths.filter((p) => convertExts.includes(getExt(p)));
           if (comics.length === 0) return;
           setComicPath("");
           setConvertResult(null);
@@ -259,7 +250,7 @@ function App() {
       }
     });
     return () => { unlisten.then((f) => f()); };
-  }, [outputDir, loadMobi, device]);
+  }, [outputDir, loadBook, device]);
 
   const selectComic = async () => {
     const selected = await open({
@@ -301,7 +292,7 @@ function App() {
           output_dir: dir,
           quality: typeof quality === "number" && quality >= 1 ? quality : 20,
           contrast,
-          no_split: device === "optimize" || device === "pdf-optimize" ? true : noSplit,
+          no_split: device !== "kobo-clara-hd",
           device,
           skip_existing: skipExisting,
           preserve_color: device === "optimize" || device === "pdf-optimize" ? preserveColor : false,
@@ -310,8 +301,8 @@ function App() {
         },
       });
       setConvertResult(result);
-      if (!result.skipped && (result.output_path.endsWith(".mobi") || result.output_path.endsWith(".cbz"))) {
-        loadMobi(result.output_path);
+      if (!result.skipped && result.output_path.endsWith(".cbz")) {
+        loadBook(result.output_path);
       }
     } catch (e) {
       const msg = String(e);
@@ -366,7 +357,7 @@ function App() {
             output_dir: dir,
             quality: typeof quality === "number" && quality >= 1 ? quality : 20,
             contrast,
-            no_split: device === "optimize" || device === "pdf-optimize" ? true : noSplit,
+            no_split: device !== "kobo-clara-hd",
             device,
             skip_existing: skipExisting,
             preserve_color: device === "optimize" || device === "pdf-optimize" ? preserveColor : false,
@@ -395,8 +386,8 @@ function App() {
     }
     if (results.length > 0) {
       const last = results[results.length - 1];
-      if (!last.skipped && (last.output_path.endsWith(".mobi") || last.output_path.endsWith(".cbz"))) {
-        loadMobi(last.output_path);
+      if (!last.skipped && last.output_path.endsWith(".cbz")) {
+        loadBook(last.output_path);
       }
     }
   };
@@ -406,12 +397,12 @@ function App() {
     await invoke("cancel_convert");
   };
 
-  const openMobi = async () => {
+  const openBook = async () => {
     const selected = await open({
       multiple: false,
-      filters: [{ name: "Books", extensions: ["mobi", "cbz"] }],
+      filters: [{ name: "Books", extensions: ["cbz"] }],
     });
-    if (selected) loadMobi(selected as string);
+    if (selected) loadBook(selected as string);
   };
 
   const removeBatchFile = (index: number) => {
@@ -427,27 +418,27 @@ function App() {
   const zoomOut = () => setZoom(z => Math.max(0.25, +(z - 0.25).toFixed(2)));
 
   const prevPage = () => {
-    if (currentPage > 0) loadPage(mobiPath, currentPage - 1);
+    if (currentPage > 0) loadPage(bookPath, currentPage - 1);
   };
 
   const nextPage = () => {
-    if (mobiInfo && currentPage < mobiInfo.page_count - 1)
-      loadPage(mobiPath, currentPage + 1);
+    if (bookInfo && currentPage < bookInfo.page_count - 1)
+      loadPage(bookPath, currentPage + 1);
   };
 
   const firstPage = () => {
-    if (currentPage !== 0) loadPage(mobiPath, 0);
+    if (currentPage !== 0) loadPage(bookPath, 0);
   };
 
   const lastPage = () => {
-    if (mobiInfo && currentPage !== mobiInfo.page_count - 1)
-      loadPage(mobiPath, mobiInfo.page_count - 1);
+    if (bookInfo && currentPage !== bookInfo.page_count - 1)
+      loadPage(bookPath, bookInfo.page_count - 1);
   };
 
   const goToPage = (page: number) => {
-    if (!mobiInfo) return;
-    const clamped = Math.max(0, Math.min(page, mobiInfo.page_count - 1));
-    if (clamped !== currentPage) loadPage(mobiPath, clamped);
+    if (!bookInfo) return;
+    const clamped = Math.max(0, Math.min(page, bookInfo.page_count - 1));
+    if (clamped !== currentPage) loadPage(bookPath, clamped);
   };
 
   useEffect(() => {
@@ -462,7 +453,7 @@ function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [currentPage, mobiPath, mobiInfo, zoom]);
+  }, [currentPage, bookPath, bookInfo, zoom]);
 
   const isBatch = batchFiles.length > 0;
   const hasInput = comicPath || isBatch;
@@ -476,7 +467,7 @@ function App() {
     if (isBatch) return `${device === "optimize" || device === "pdf-optimize" ? "Optimize" : "Convert"} ${batchFiles.length} Files`;
     if (device === "pdf-optimize") return "Optimize PDF";
     if (device === "optimize") return "Optimize";
-    return device.startsWith("kobo") ? "Convert to CBZ" : "Convert to MOBI";
+    return "Convert to CBZ";
   };
 
   const progressPercent =
@@ -504,18 +495,13 @@ function App() {
             // keep comicPath so the same input can be re-converted.
             setConvertResult(null);
             setError("");
-            setMobiInfo(null);
-            setMobiPath("");
+            setBookInfo(null);
+            setBookPath("");
             setPageImage("");
             setCurrentPage(0);
           }}
           disabled={converting}
         >
-          <optgroup label="Kindle (MOBI)">
-            <option value="kindle4">Kindle 4 (600×800)</option>
-            <option value="kindle-paperwhite">Kindle Paperwhite (1072×1448)</option>
-            <option value="kindle-oasis">Kindle Oasis (1264×1680)</option>
-          </optgroup>
           <optgroup label="Kobo (CBZ)">
             <option value="kobo-clara-hd">Kobo Clara HD (1072×1448)</option>
           </optgroup>
@@ -551,7 +537,7 @@ function App() {
 
         <div className="toolbar-div" />
 
-        <button className="toolbar-btn" onClick={openMobi} disabled={converting}>
+        <button className="toolbar-btn" onClick={openBook} disabled={converting}>
           Open Book
         </button>
         <button
@@ -729,23 +715,23 @@ function App() {
                   type="number"
                   className="page-input"
                   min={1}
-                  max={mobiInfo?.page_count ?? 1}
+                  max={bookInfo?.page_count ?? 1}
                   value={currentPage + 1}
                   onChange={(e) => {
                     const val = parseInt(e.target.value, 10);
                     if (!isNaN(val)) goToPage(val - 1);
                   }}
                 />
-                <span>/ {mobiInfo?.page_count ?? "?"}</span>
+                <span>/ {bookInfo?.page_count ?? "?"}</span>
                 <button
                   onClick={nextPage}
-                  disabled={!mobiInfo || currentPage >= mobiInfo.page_count - 1}
+                  disabled={!bookInfo || currentPage >= bookInfo.page_count - 1}
                 >
                   &#9654;
                 </button>
                 <button
                   onClick={lastPage}
-                  disabled={!mobiInfo || currentPage >= mobiInfo.page_count - 1}
+                  disabled={!bookInfo || currentPage >= bookInfo.page_count - 1}
                   title="Last page"
                 >
                   &#9197;
@@ -769,7 +755,7 @@ function App() {
               </div>
               <div className={`preview-image-container${zoom > 1 ? " zoomed" : ""}`}>
                 <div
-                  className="kindle-frame"
+                  className="device-frame"
                   style={
                     zoom !== 1
                       ? {
@@ -786,9 +772,9 @@ function App() {
                       className={`preview-bare${loadingPage ? " loading" : ""}`}
                     />
                   ) : (
-                    <div className="kindle-bezel">
-                      <span className="kindle-label">Kindle</span>
-                      <div className="kindle-screen">
+                    <div className="device-bezel">
+                      <span className="device-label">Kobo</span>
+                      <div className="device-screen">
                         <img
                           src={pageImage}
                           alt={`Page ${currentPage + 1}`}
@@ -826,16 +812,6 @@ function App() {
                     />
                     Enhance contrast
                   </label>
-                  {!device.startsWith("kobo") && device !== "optimize" && device !== "pdf-optimize" && (
-                    <label className="checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={noSplit}
-                        onChange={(e) => setNoSplit(e.target.checked)}
-                      />
-                      Don't split double pages
-                    </label>
-                  )}
                   {(device === "optimize" || device === "pdf-optimize") && (
                     <label className="checkbox-label">
                       <input
@@ -860,7 +836,7 @@ function App() {
                       checked={hideCover}
                       onChange={(e) => setHideCover(e.target.checked)}
                     />
-                    Hide Kindle frame
+                    Hide device frame
                   </label>
                 </div>
 
@@ -876,7 +852,7 @@ function App() {
                       <option value={600}>600px (web scans)</option>
                       <option value={800}>800px (low quality)</option>
                       <option value={1000}>1000px (below HD)</option>
-                      <option value={1200}>1200px (below Kindle PW)</option>
+                      <option value={1200}>1200px (below Kobo Clara HD)</option>
                     </select>
                   </div>
                 )}
@@ -965,13 +941,12 @@ function App() {
               <div className="settings-body">
                 <div className="setting-group">
                   <span className="setting-group-label">Output modes</span>
-                  <p className="help-text"><strong>Kindle</strong> converts to a MOBI sized for the chosen device.</p>
-                  <p className="help-text"><strong>Kobo</strong> converts to a device-sized CBZ.</p>
+                  <p className="help-text"><strong>Kobo Clara HD</strong> converts to a grayscale CBZ sized for the device (1072×1448).</p>
                   <p className="help-text"><strong>Optimize</strong> re-compresses pages to shrink the file while keeping the format: a comic becomes a smaller CBZ, a PDF a smaller PDF.</p>
                 </div>
                 <div className="setting-group">
                   <span className="setting-group-label">Input</span>
-                  <p className="help-text">Drop or pick CBR, CBZ, RAR, ZIP, or PDF. PDF Optimize accepts PDFs only. Drop a folder to batch-convert its contents, or drop a MOBI/CBZ to read it in the previewer.</p>
+                  <p className="help-text">Drop or pick CBR, CBZ, RAR, ZIP, or PDF. PDF Optimize accepts PDFs only. Drop a folder to batch-convert its contents. Use Open Book to read a CBZ in the previewer.</p>
                 </div>
                 <div className="setting-group">
                   <span className="setting-group-label">Quality</span>
@@ -979,7 +954,7 @@ function App() {
                 </div>
                 <div className="setting-group">
                   <span className="setting-group-label">Requirements</span>
-                  <p className="help-text">CBR/RAR need unrar; PDF needs mutool or pdftoppm. On Windows both ship with the app.</p>
+                  <p className="help-text">CBR/RAR extraction is built in. PDF needs mutool or pdftoppm; on Windows mutool ships with the app.</p>
                 </div>
               </div>
             </div>
@@ -1004,10 +979,10 @@ function App() {
       </div>
 
       <div className="status-bar">
-        {mobiInfo ? (
+        {bookInfo ? (
           <>
             <span className="status-item">
-              <strong>{shortPath(convertResult?.output_path || mobiPath)}</strong>
+              <strong>{shortPath(convertResult?.output_path || bookPath)}</strong>
             </span>
             <span className="status-sep">|</span>
             {convertResult && !convertResult.skipped && !isBatch && convertResult.input_bytes > 0 ? (
@@ -1021,15 +996,15 @@ function App() {
                   %)
                 </span>
                 <span className="status-sep">|</span>
-                <span className="status-item">{mobiInfo.page_count} pages</span>
+                <span className="status-item">{bookInfo.page_count} pages</span>
                 <span className="status-sep">|</span>
                 <span className="status-item">{convertResult.elapsed}</span>
               </>
             ) : (
               <>
-                <span className="status-item">{mobiInfo.file_size}</span>
+                <span className="status-item">{bookInfo.file_size}</span>
                 <span className="status-sep">|</span>
-                <span className="status-item">{mobiInfo.page_count} pages</span>
+                <span className="status-item">{bookInfo.page_count} pages</span>
               </>
             )}
           </>

@@ -1,9 +1,7 @@
 mod converter;
 
-use converter::{cancel_convert, check_is_dir, convert_comic, get_mobi_info, get_mobi_page, get_version, list_comics, reset_cancel, ConvertCancel, MobiCache};
-use std::collections::HashMap;
+use converter::{cancel_convert, check_is_dir, convert_comic, get_book_info, get_book_page, get_version, list_comics, reset_cancel, ConvertCancel, BookCache};
 use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -12,12 +10,12 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(MobiCache(Mutex::new(HashMap::new())))
+        .manage(BookCache::default())
         .manage(ConvertCancel(AtomicBool::new(false)))
         .invoke_handler(tauri::generate_handler![
             check_is_dir,
-            get_mobi_info,
-            get_mobi_page,
+            get_book_info,
+            get_book_page,
             convert_comic,
             cancel_convert,
             reset_cancel,

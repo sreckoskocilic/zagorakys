@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;600;700&display=swap');
-
 :root {
   --bg: #0D1117;
   --surface: #151B23;
@@ -663,7 +661,7 @@ body {
   color: var(--text);
 }
 
-/* ---- Kindle Frame ---- */
+/* ---- Device Frame ---- */
 
 .preview-image-container {
   flex: 1;
@@ -681,7 +679,7 @@ body {
   justify-content: flex-start;
 }
 
-.kindle-frame {
+.device-frame {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -689,7 +687,7 @@ body {
   height: 100%;
 }
 
-.kindle-bezel {
+.device-bezel {
   border: 2px solid var(--border-btn);
   border-radius: 16px;
   padding: 20px 16px 16px;
@@ -703,7 +701,7 @@ body {
     0 0 0 1px rgba(255,255,255,0.05) inset;
 }
 
-.kindle-label {
+.device-label {
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.25em;
@@ -713,7 +711,7 @@ body {
   user-select: none;
 }
 
-.kindle-screen {
+.device-screen {
   background: #000;
   aspect-ratio: 3 / 4;
   max-height: calc(100% - 30px);
@@ -724,14 +722,14 @@ body {
   border-radius: 4px;
 }
 
-.kindle-screen img {
+.device-screen img {
   width: 100%;
   height: 100%;
   object-fit: contain;
   transition: opacity 0.2s ease;
 }
 
-.kindle-screen img.loading { opacity: 0.3; }
+.device-screen img.loading { opacity: 0.3; }
 
 .preview-bare {
   max-width: 100%;

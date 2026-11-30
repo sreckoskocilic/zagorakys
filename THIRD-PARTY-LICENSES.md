@@ -27,7 +27,7 @@ from Artifex Software, Inc.
 
 ### UnRAR — freeware with restrictions
 
-Zagorakys ships `UnRAR` on Windows and invokes it to extract CBR/RAR archives.
+Zagorakys compiles the UnRAR library into the app (via the `unrar` crate) to extract CBR/RAR archives.
 UnRAR is © Alexander Roshal. Its license permits use and redistribution with the
 following key restriction:
 
@@ -57,7 +57,7 @@ Full license: https://www.rarlab.com/license.htm
 | tempfile | MIT OR Apache-2.0 |
 | serde | MIT OR Apache-2.0 |
 | base64 | MIT OR Apache-2.0 |
-| kindling (kindling-mobi) | MIT — © 2026 Francisco Riordan |
+| unrar, unrar_sys | MIT OR Apache-2.0 (bindings); bundled UnRAR sources under the UnRAR license above |
 
 ### JavaScript (frontend)
 
@@ -67,6 +67,7 @@ Full license: https://www.rarlab.com/license.htm
 | @tauri-apps/api, @tauri-apps/plugin-* | MIT OR Apache-2.0 |
 | vite | MIT |
 | typescript | Apache-2.0 |
+| @fontsource/roboto-mono (Roboto Mono font) | OFL-1.1 |
 
 MIT and Apache-2.0 require that their copyright notices and license text be
 preserved; the full texts are distributed with each package and reproduced in
