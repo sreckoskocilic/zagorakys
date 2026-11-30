@@ -39,6 +39,4 @@ incremental = true
 opt-level = 2
 
 [profile.release]
-codegen-units = 1
-lto = "thin"
 strip = true
